@@ -748,6 +748,9 @@ pub fn TarMemberUnsafe(name: string) -> bool {
         return false // top-level file
     }
     rest := str.Substr(name, slash + 1, str.Len(name) - slash - 1)
+    if str.Len(rest) == 0 {
+        return false // trailing-slash directory member, e.g. "top/"
+    }
     return tarPathUnsafe(rest)
 }
 
