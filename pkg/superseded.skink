@@ -1,0 +1,79 @@
+// Copyright 2026 Mark Oxley. All rights reserved.
+//
+// Project: Scales — Official package manager and module resolution system
+//          for the Skink programming language.
+//
+// File:    pkg/superseded.skink
+// Purpose: "Moved into std" table for GitHub-backed packages whose code
+//          was absorbed into the standard library. The original repos are
+//          archived but remain fetchable, so old lockfiles keep working —
+//          this module only warns, it never blocks resolution. Commands
+//          that fetch or resolve dependencies (add, install/restore,
+//          update, resolve) call WarnIfSuperseded so users learn their
+//          manifest still points at a frozen copy of code that now ships
+//          with the toolchain.
+// Author:  Mark Oxley
+// Created: 2026
+
+module superseded
+
+import "std/str"
+
+// supersededRepos and supersededReplacements are parallel arrays mapping
+// archived repository names to the standard-library module(s) that
+// replaced them. Entries match on the repository name regardless of owner
+// so forks and mirrors of the archived repos warn the same way. (Two
+// string slices rather than []struct because module-scope struct-element
+// array literals currently fail codegen.)
+var supersededRepos = []string{
+    "skink-zilla",
+    "skink-audio",
+    "skink-tts",
+    "skink-stt",
+    "skink-vox",
+    "skink-nest",
+    "skink-cv",
+    "skink-postgres",
+    "skink-uuid"
+}
+
+var supersededReplacements = []string{
+    "std/web",
+    "std/audio and std/au_*",
+    "std/tts",
+    "std/stt",
+    "std/vox",
+    "std/nest",
+    "std/cv and std/cv_*",
+    "std/pg",
+    "std/uuid"
+}
+
+// StdReplacement returns the standard-library replacement for an archived
+// repository name, or "" when the repository is still a normal package.
+// Matching is case-insensitive on the repository name only.
+pub fn StdReplacement(repo: string) -> string {
+    lowered := str.ToLower(repo)
+    i := 0
+    for i < len(supersededRepos) {
+        if str.Equal(lowered, supersededRepos[i]) {
+            return supersededReplacements[i]
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+// WarnIfSuperseded prints a warning when mod/<owner>/<repo> names a
+// package whose code moved into the standard library. The dependency is
+// still resolved — archived GitHub repos remain fetchable — so this is
+// advisory only.
+pub fn WarnIfSuperseded(owner: string, repo: string) {
+    replacement := StdReplacement(repo)
+    if str.Len(replacement) == 0 {
+        return
+    }
+    println(str.Concat("warning: mod/", str.Concat(owner, str.Concat("/", str.Concat(repo,
+        str.Concat(" moved into the standard library as ", str.Concat(replacement,
+            " — consider removing this dependency and importing the std module instead")))))))
+}

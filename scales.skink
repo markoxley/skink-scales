@@ -21,6 +21,7 @@ import "pkg/semver"
 import "pkg/modres"
 import "pkg/manifest"
 import "pkg/cache"
+import "pkg/superseded"
 
 // printUsage prints the CLI usage and available commands for scales.
 fn printUsage() {
@@ -245,6 +246,10 @@ fn cmdAdd(args: []string) -> int {
         return 1
     }
 
+    // Advisory only: archived packages still resolve, but the user should
+    // know the code now ships in the standard library.
+    superseded.WarnIfSuperseded(spec.Owner, spec.Repo)
+
     // Load or initialize skink.toml in the current directory.
     m, _, lerr := manifest.LoadFromDir(cwd)
     if lerr.message != "" {
@@ -332,6 +337,7 @@ fn cmdInstall(args: []string) -> int {
 
     for i := 0; i < len(m.Dependencies); i = i + 1 {
         dep := m.Dependencies[i]
+        superseded.WarnIfSuperseded(dep.Owner, dep.Repo)
         _, ierr := installAndLockSingle(m.Target, dep, &lock, false, offline, visited)
         if ierr.message != "" {
             println(str.Concat("error: ", ierr.message))
@@ -384,6 +390,8 @@ fn cmdUpdate(args: []string) -> int {
         if str.Len(filterKey) > 0 && !str.Equal(dep.Key, filterKey) {
             continue
         }
+
+        superseded.WarnIfSuperseded(dep.Owner, dep.Repo)
 
         prevLocked, hadPrev := manifest.FindLockedPackage(lock, dep.Key)
         prevVer := ""
@@ -524,6 +532,10 @@ fn cmdResolve(args: []string) -> int {
     imp := args[0]
     if !str.StartsWith(imp, "mod/") {
         imp = str.Concat("mod/", imp)
+    }
+    spec := modres.ParseSpec(imp, true)
+    if spec.Valid {
+        superseded.WarnIfSuperseded(spec.Owner, spec.Repo)
     }
     resolved, err := cache.ResolveModuleFile(imp, cwd)
     if err.message != "" {

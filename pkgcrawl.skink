@@ -27,6 +27,7 @@ import "std/str"
 import "std/strconv"
 import "pkg/modres"
 import "pkg/cache"
+import "pkg/superseded"
 
 // printUsage prints the pkgcrawl usage and flag summary.
 fn printUsage() {
@@ -167,6 +168,10 @@ fn main() -> int {
         entry := str.Concat("  {\"path\": \"", jsonEscape(key))
         entry = str.Concat(entry, str.Concat("\", \"dir\": \"", jsonEscape(dir)))
         entry = str.Concat(entry, str.Concat("\", \"source\": \"", jsonEscape(source)))
+        // Packages whose code moved into the standard library are marked so
+        // the website index can show them as superseded rather than current.
+        replacement := superseded.StdReplacement(spec.Repo)
+        entry = str.Concat(entry, str.Concat("\", \"superseded\": \"", jsonEscape(replacement)))
         entries = str.Concat(entries, str.Concat(entry, "\"}"))
         count = count + 1
     }

@@ -22,6 +22,27 @@ import "pkg/semver"
 import "pkg/modres"
 import "pkg/manifest"
 import "pkg/cache"
+import "pkg/superseded"
+
+// TestSupersededTable verifies the "moved into std" mapping: archived
+// repositories resolve to their standard-library replacements while
+// ordinary package names return no replacement.
+pub fn TestSupersededTable() {
+    testing.AssertEqualString("std/web", superseded.StdReplacement("skink-zilla"), "skink-zilla -> std/web")
+    testing.AssertEqualString("std/uuid", superseded.StdReplacement("skink-uuid"), "skink-uuid -> std/uuid")
+    testing.AssertEqualString("std/pg", superseded.StdReplacement("skink-postgres"), "skink-postgres -> std/pg")
+    testing.AssertEqualString("std/nest", superseded.StdReplacement("skink-nest"), "skink-nest -> std/nest")
+    testing.AssertEqualString("std/tts", superseded.StdReplacement("skink-tts"), "skink-tts -> std/tts")
+    testing.AssertEqualString("std/stt", superseded.StdReplacement("skink-stt"), "skink-stt -> std/stt")
+    testing.AssertEqualString("std/vox", superseded.StdReplacement("skink-vox"), "skink-vox -> std/vox")
+    testing.AssertTrue(str.Len(superseded.StdReplacement("skink-audio")) > 0, "skink-audio superseded")
+    testing.AssertTrue(str.Len(superseded.StdReplacement("skink-cv")) > 0, "skink-cv superseded")
+    // Matching is on the repo name, case-insensitively.
+    testing.AssertEqualString("std/uuid", superseded.StdReplacement("SKINK-UUID"), "repo match is case-insensitive")
+    // Ordinary packages are unaffected.
+    testing.AssertEqualString("", superseded.StdReplacement("skink-tegu"), "skink-tegu not superseded")
+    testing.AssertEqualString("", superseded.StdReplacement("uuid"), "exact repo names only")
+}
 
 // TestSemVerParseAndCompare verifies semantic version parsing, normalization,
 // and ordering (including pre-release precedence).
@@ -226,6 +247,18 @@ pub fn TestCacheAndEndToEndCLI() {
     runOut2, rcRun2 := os.ExecWithOutput([]string{cache.JoinPath(projDir, "app_latest")})
     testing.AssertEqualInt(0, rcRun2, "compiled app_latest should exit 0")
     testing.AssertEqualString("tegu-v1.1.0", str.Trim(runOut2), "omitted @version binary prints tegu-v1.1.0")
+
+    // 8. scales add of a superseded package warns but still succeeds —
+    //    archived repos remain fetchable so old manifests keep working.
+    uuidPkg := cache.JoinPath(mirrorDir, "markoxley/skink-uuid/v1.0.0")
+    cache.MkdirAll(uuidPkg)
+    fs.WriteAll(cache.JoinPath(uuidPkg, "skink.toml"), "[package]\nname = \"skink-uuid\"\nversion = \"1.0.0\"\nauthor = \"markoxley\"\nentry = \"uuid.skink\"\n\n[target]\nenv = \"std\"\nno_std = false\n")
+    fs.WriteAll(cache.JoinPath(uuidPkg, "uuid.skink"), "module uuid\n\npub fn V4() -> string {\n    return \"uuid-v1.0.0\"\n}\n")
+    addOut, rcAddSuper := os.ExecWithOutput([]string{scalesBin, "add", "mod/markoxley/skink-uuid"})
+    testing.AssertEqualInt(0, rcAddSuper, "scales add of superseded package should still exit 0")
+    testing.AssertTrue(str.Contains(addOut, "moved into the standard library"), "superseded add prints moved-into-std warning")
+    testing.AssertTrue(str.Contains(addOut, "std/uuid"), "warning names the std replacement")
+    testing.AssertTrue(cache.IsPackageCached("markoxley", "skink-uuid", "v1.0.0"), "superseded package still fetched into cache")
 
     os.Chdir(origCwd)
     cache.RemoveDirRecursive(testBase)
