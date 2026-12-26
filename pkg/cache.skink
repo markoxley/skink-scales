@@ -637,6 +637,14 @@ pub fn ResolveVersion(owner: string, repo: string, constraint: string, forceRefr
         c = "latest"
     }
 
+    // Immutable commit pins resolve to themselves unconditionally: a full
+    // commit digest names exact content, so there is nothing to resolve and
+    // no index or network round-trip can improve on it. Existence problems
+    // surface at fetch time instead.
+    if modres.IsCommitPin(c) {
+        return c, errors.New("")
+    }
+
     // 1. Unless forceRefresh is requested, check local cached packages and local
     //    metadata index cache first.
     if !forceRefresh {
@@ -845,6 +853,17 @@ pub fn FetchPackage(owner: string, repo: string, version: string, offline: bool)
             _, rc2 := os.ExecWithOutput([]string{"curl", "-fsSL", "-o", archivePath, headTarUrl})
             if rc2 == 0 && fs.IsFile(archivePath) && fs.FileSize(archivePath) > int64(0) {
                 downloaded = true
+            } else {
+                // Immutable commit pins never exist under refs/tags or
+                // refs/heads, but GitHub serves tarballs for any reachable
+                // commit digest directly.
+                if modres.IsCommitPin(version) {
+                    shaTarUrl := str.Concat("https://github.com/", str.Concat(owner, str.Concat("/", str.Concat(repo, str.Concat("/archive/", str.Concat(version, ".tar.gz"))))))
+                    _, rc3 := os.ExecWithOutput([]string{"curl", "-fsSL", "-o", archivePath, shaTarUrl})
+                    if rc3 == 0 && fs.IsFile(archivePath) && fs.FileSize(archivePath) > int64(0) {
+                        downloaded = true
+                    }
+                }
             }
         }
     }

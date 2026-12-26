@@ -79,6 +79,26 @@ pub fn IsSafeVersion(s: string) -> bool {
     return true
 }
 
+// IsCommitPin reports whether s is a full 40-character hexadecimal commit
+// digest — the immutable-pin form. Short hashes are deliberately rejected:
+// they are ambiguous across repositories and cannot be resolved through
+// ls-remote, so only the unambiguous canonical form is a pin.
+pub fn IsCommitPin(s: string) -> bool {
+    if str.Len(s) != 40 {
+        return false
+    }
+    for i := 0; i < 40; i = i + 1 {
+        ch := int(s[i])
+        digit := ch >= 48 && ch <= 57
+        lower := ch >= 97 && ch <= 102
+        upper := ch >= 65 && ch <= 70
+        if !digit && !lower && !upper {
+            return false
+        }
+    }
+    return true
+}
+
 // IsModImport reports whether an import string uses the third-party module
 // prefix "mod/".
 pub fn IsModImport(importPath: string) -> bool {

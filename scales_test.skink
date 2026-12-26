@@ -166,6 +166,144 @@ pub fn TestManifestLinkSection() {
     testing.AssertEqualInt(1, len(reparsed.Link.Frameworks), "frameworks survive round-trip")
 }
 
+// TestCommitPinShape verifies the immutable-pin recognizer: exactly forty
+// hexadecimal characters, nothing shorter, longer, or non-hex.
+pub fn TestCommitPinShape() {
+    testing.AssertTrue(modres.IsCommitPin("0123456789abcdef0123456789abcdef01234567"), "lowercase hex pin accepted")
+    testing.AssertTrue(modres.IsCommitPin("0123456789ABCDEF0123456789ABCDEF01234567"), "uppercase hex pin accepted")
+    testing.AssertTrue(!modres.IsCommitPin("0123456789abcdef0123456789abcdef0123456"), "39 chars rejected")
+    testing.AssertTrue(!modres.IsCommitPin("0123456789abcdef0123456789abcdef012345678"), "41 chars rejected")
+    testing.AssertTrue(!modres.IsCommitPin("0123456789abcdef0123456789abcdef0123456g"), "non-hex rejected")
+    testing.AssertTrue(!modres.IsCommitPin("v1.0.0"), "semver tag is not a pin")
+    testing.AssertTrue(!modres.IsCommitPin("master"), "branch is not a pin")
+    testing.AssertTrue(!modres.IsCommitPin(""), "empty is not a pin")
+}
+
+// TestCommitPinResolutionBypass verifies that a commit pin resolves to
+// itself unconditionally — no index, no cache, no network, and offline mode
+// cannot change exact content.
+pub fn TestCommitPinResolutionBypass() {
+    pin := "0123456789abcdef0123456789abcdef01234567"
+    os.Setenv("SCALES_CACHE_DIR", "/tmp/scales_pin_bypass_empty_cache")
+    cache.RemoveDirRecursive("/tmp/scales_pin_bypass_empty_cache")
+    resolved, err := cache.ResolveVersion("nobody", "nothing", pin, false, true)
+    testing.AssertEqualString("", err.message, "pin resolution has no error even offline with empty cache")
+    testing.AssertEqualString(pin, resolved, "pin resolves to itself")
+    resolved2, err2 := cache.ResolveVersion("nobody", "nothing", pin, true, true)
+    testing.AssertEqualString("", err2.message, "pin resolution ignores forceRefresh")
+    testing.AssertEqualString(pin, resolved2, "pin still resolves to itself under forceRefresh")
+}
+
+// TestLockHashEnforcement verifies install-time integrity: once skink.lock
+// pins a content digest, re-fetched upstream content that no longer matches
+// the lock is a hard error rather than a silent replacement, and the
+// conscious `scales update` escape hatch re-locks the new content.
+pub fn TestLockHashEnforcement() {
+    testBase := "/tmp/scales_lockhash_e2e"
+    cache.RemoveDirRecursive(testBase)
+
+    mirrorDir := cache.JoinPath(testBase, "mirror")
+    cacheDir := cache.JoinPath(testBase, "scales_cache")
+    projDir := cache.JoinPath(testBase, "app")
+    pkgDir := cache.JoinPath(mirrorDir, "markoxley/skink-mover/v1.0.0")
+    cache.MkdirAll(pkgDir)
+    cache.MkdirAll(projDir)
+
+    fs.WriteAll(cache.JoinPath(pkgDir, "skink.toml"), "[package]\nname = \"skink-mover\"\nversion = \"1.0.0\"\nauthor = \"markoxley\"\nentry = \"mover.skink\"\n\n[target]\nenv = \"std\"\nno_std = false\n")
+    fs.WriteAll(cache.JoinPath(pkgDir, "mover.skink"), "module mover\n\npub fn Version() -> string {\n    return \"original\"\n}\n")
+
+    os.Setenv("SCALES_CACHE_DIR", cacheDir)
+    os.Setenv("SCALES_GITHUB_MIRROR", mirrorDir)
+
+    scalesBin := cache.JoinPath(os.Getwd(), "scales")
+    origCwd := os.Getwd()
+    os.Chdir(projDir)
+
+    _, rcInit := os.ExecWithOutput([]string{scalesBin, "init", "lockhash-app"})
+    testing.AssertEqualInt(0, rcInit, "init exits 0")
+    _, rcAdd := os.ExecWithOutput([]string{scalesBin, "add", "mod/markoxley/skink-mover@v1.0.0"})
+    testing.AssertEqualInt(0, rcAdd, "initial add exits 0")
+
+    lock1 := manifest.LoadLockfile(projDir)
+    locked1, found1 := manifest.FindLockedPackage(lock1, "mod/markoxley/skink-mover")
+    testing.AssertTrue(found1, "lock entry exists after first install")
+    testing.AssertTrue(str.Len(locked1.Sha256) > 0, "lock entry carries a sha256 digest")
+
+    // A force-push upstream: same version label, different content. A fresh
+    // machine (empty package cache) re-fetching the ref must not silently
+    // receive it.
+    fs.WriteAll(cache.JoinPath(pkgDir, "mover.skink"), "module mover\n\npub fn Version() -> string {\n    return \"rewritten\"\n}\n")
+    cache.RemoveDirRecursive(cache.JoinPath(cacheDir, "packages"))
+
+    out2, rcInstall2 := os.ExecWithOutput([]string{scalesBin, "install"})
+    testing.AssertTrue(rcInstall2 != 0, "reinstall over rewritten content must fail")
+    testing.AssertTrue(str.Contains(out2, "locked content mismatch"), "failure names the locked content mismatch")
+    testing.AssertTrue(str.Contains(out2, "scales update"), "failure names the conscious escape hatch")
+
+    // The lock must be untouched by the refused install.
+    lock2 := manifest.LoadLockfile(projDir)
+    locked2, _ := manifest.FindLockedPackage(lock2, "mod/markoxley/skink-mover")
+    testing.AssertEqualString(locked1.Sha256, locked2.Sha256, "refused install leaves the lock digest untouched")
+
+    // The conscious escape hatch: update re-locks the new content, and later
+    // installs accept it.
+    _, rcUpdate := os.ExecWithOutput([]string{scalesBin, "update"})
+    testing.AssertEqualInt(0, rcUpdate, "scales update consciously accepts the rewrite")
+    lock3 := manifest.LoadLockfile(projDir)
+    locked3, _ := manifest.FindLockedPackage(lock3, "mod/markoxley/skink-mover")
+    testing.AssertTrue(!str.Equal(locked1.Sha256, locked3.Sha256), "update re-locks the rewritten digest")
+    _, rcInstall3 := os.ExecWithOutput([]string{scalesBin, "install"})
+    testing.AssertEqualInt(0, rcInstall3, "install after conscious update passes")
+
+    os.Chdir(origCwd)
+    cache.RemoveDirRecursive(testBase)
+}
+
+// TestCommitPinEndToEnd verifies the full pin flow through the mirror: a
+// dependency constrained by exact commit digest installs reproducibly.
+pub fn TestCommitPinEndToEnd() {
+    testBase := "/tmp/scales_pin_e2e"
+    cache.RemoveDirRecursive(testBase)
+
+    mirrorDir := cache.JoinPath(testBase, "mirror")
+    cacheDir := cache.JoinPath(testBase, "scales_cache")
+    projDir := cache.JoinPath(testBase, "app")
+    pin := "aaaabbbbccccddddeeeeffff0000111122223333"
+    pkgDir := cache.JoinPath(mirrorDir, str.Concat("markoxley/skink-pinmod/", pin))
+    cache.MkdirAll(pkgDir)
+    cache.MkdirAll(projDir)
+
+    fs.WriteAll(cache.JoinPath(pkgDir, "skink.toml"), "[package]\nname = \"skink-pinmod\"\nversion = \"0.0.0\"\nauthor = \"markoxley\"\nentry = \"pinmod.skink\"\n\n[target]\nenv = \"std\"\nno_std = false\n")
+    fs.WriteAll(cache.JoinPath(pkgDir, "pinmod.skink"), "module pinmod\n\npub fn Content() -> string {\n    return \"pinned\"\n}\n")
+
+    os.Setenv("SCALES_CACHE_DIR", cacheDir)
+    os.Setenv("SCALES_GITHUB_MIRROR", mirrorDir)
+
+    scalesBin := cache.JoinPath(os.Getwd(), "scales")
+    origCwd := os.Getwd()
+    os.Chdir(projDir)
+
+    _, rcInit := os.ExecWithOutput([]string{scalesBin, "init", "pin-app"})
+    testing.AssertEqualInt(0, rcInit, "init exits 0")
+    addOut, rcAdd := os.ExecWithOutput([]string{scalesBin, "add", str.Concat("mod/markoxley/skink-pinmod@", pin)})
+    testing.AssertEqualInt(0, rcAdd, str.Concat("pin add exits 0: ", addOut))
+    testing.AssertTrue(cache.IsPackageCached("markoxley", "skink-pinmod", pin), "pin content cached under the digest")
+
+    lock := manifest.LoadLockfile(projDir)
+    locked, found := manifest.FindLockedPackage(lock, "mod/markoxley/skink-pinmod")
+    testing.AssertTrue(found, "lock entry exists for the pin")
+    testing.AssertEqualString(pin, locked.Version, "lock version is the commit digest itself")
+
+    // A second install re-resolves the pin to itself and passes the hash
+    // check without any network involvement at all.
+    os.Setenv("SCALES_GITHUB_MIRROR", "/nonexistent_mirror_path")
+    _, rcInstall := os.ExecWithOutput([]string{scalesBin, "install"})
+    testing.AssertEqualInt(0, rcInstall, "reinstall of a pin succeeds from cache alone")
+
+    os.Chdir(origCwd)
+    cache.RemoveDirRecursive(testBase)
+}
+
 // TestCacheAndEndToEndCLI verifies local index caching, offline package caching,
 // and the full scales CLI lifecycle (init, add, install/restore, update, list,
 // resolve).

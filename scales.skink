@@ -143,8 +143,16 @@ fn installAndLockSingle(projectTarget: manifest.TargetConfig, dep: manifest.Depe
     resolvedVer := ""
     if !forceRefresh {
         locked, hasLock := manifest.FindLockedPackage(*lock, dep.Key)
-        if hasLock && str.Len(locked.Version) > 0 && semver.Matches(locked.Version, constraint) {
-            resolvedVer = locked.Version
+        if hasLock && str.Len(locked.Version) > 0 {
+            if modres.IsCommitPin(locked.Version) {
+                // Immutable pins match only themselves exactly; semver
+                // constraint evaluation is meaningless on commit digests.
+                if str.Equal(locked.Version, constraint) {
+                    resolvedVer = locked.Version
+                }
+            } else if semver.Matches(locked.Version, constraint) {
+                resolvedVer = locked.Version
+            }
         }
     }
 
@@ -159,6 +167,21 @@ fn installAndLockSingle(projectTarget: manifest.TargetConfig, dep: manifest.Depe
     cachedPkg, ferr := cache.FetchPackage(dep.Owner, dep.Repo, resolvedVer, offline)
     if ferr.message != "" {
         return "", ferr
+    }
+
+    // Install-time lock-hash enforcement: when the lock already pins content
+    // for this package and the install is not a deliberate refresh, the
+    // fetched content must digest-match the lock exactly. A moving branch, a
+    // force-pushed tag, or a rewritten upstream otherwise replaces locked
+    // content silently — the mismatch is a hard error that names the
+    // conscious escape hatch (scales update) rather than a warning anyone
+    // can miss. Legacy locks without digests are backfilled below rather
+    // than enforced.
+    if !forceRefresh {
+        locked, hasLock := manifest.FindLockedPackage(*lock, dep.Key)
+        if hasLock && str.Len(locked.Sha256) > 0 && str.Len(cachedPkg.Sha256) > 0 && !str.Equal(locked.Sha256, cachedPkg.Sha256) {
+            return "", errors.New(str.Concat("locked content mismatch for ", str.Concat(dep.Key, str.Concat("@", str.Concat(resolvedVer, str.Concat(": skink.lock pins sha256 ", str.Concat(locked.Sha256, str.Concat(" but upstream now resolves to ", str.Concat(cachedPkg.Sha256, " — the moving ref changed underneath the lock; run `scales update` to accept the new content consciously")))))))))
+        }
     }
 
     // Check target compatibility if the fetched package has its own skink.toml.
