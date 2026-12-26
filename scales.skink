@@ -179,7 +179,12 @@ fn installAndLockSingle(projectTarget: manifest.TargetConfig, dep: manifest.Depe
     // than enforced.
     if !forceRefresh {
         locked, hasLock := manifest.FindLockedPackage(*lock, dep.Key)
-        if hasLock && str.Len(locked.Sha256) > 0 && str.Len(cachedPkg.Sha256) > 0 && !str.Equal(locked.Sha256, cachedPkg.Sha256) {
+        // The version-equality guard is the exact drift condition: only the
+        // same version string re-digesting differently proves the ref moved
+        // underneath the lock. A constraint the user edited resolves a
+        // different version string, which is a conscious change the lock
+        // simply re-records below — blocking it would deadlock every edit.
+        if hasLock && str.Equal(locked.Version, resolvedVer) && str.Len(locked.Sha256) > 0 && str.Len(cachedPkg.Sha256) > 0 && !str.Equal(locked.Sha256, cachedPkg.Sha256) {
             return "", errors.New(str.Concat("locked content mismatch for ", str.Concat(dep.Key, str.Concat("@", str.Concat(resolvedVer, str.Concat(": skink.lock pins sha256 ", str.Concat(locked.Sha256, str.Concat(" but upstream now resolves to ", str.Concat(cachedPkg.Sha256, " — the moving ref changed underneath the lock; run `scales update` to accept the new content consciously")))))))))
         }
     }
