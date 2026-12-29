@@ -67,6 +67,47 @@ fn inferPackageName(cwd: string) -> string {
     return base
 }
 
+// skillSourcePath locates the compiler-distributed agent skill for either
+// supported SKINK_HOME spelling: installed trees point directly at std/, while
+// release-archive or repository development shells often point at a parent directory.
+fn skillSourcePath(skinkHome: string) -> string {
+    if str.Len(skinkHome) == 0 {
+        return ""
+    }
+    direct := cache.JoinPath(skinkHome, "SKILL.md")
+    if fs.IsFile(direct) {
+        return direct
+    }
+    nested := cache.JoinPath(skinkHome, "std/SKILL.md")
+    if fs.IsFile(nested) {
+        return nested
+    }
+    return ""
+}
+
+// copySkillFile seeds a new project with the compiler-distributed agent
+// skill. Missing SKILL.md is a no-op for compatibility with pre-skill
+// toolchains, and an existing project file is never overwritten.
+fn copySkillFile(projectDir: string, skinkHome: string) -> string {
+    source := skillSourcePath(skinkHome)
+    if str.Len(source) == 0 {
+        return ""
+    }
+    destination := cache.JoinPath(projectDir, "SKILL.md")
+    if fs.Exists(destination) {
+        return ""
+    }
+    contents, readErr := fs.ReadAll(source)
+    if readErr.message != "" {
+        return str.Concat("failed to read SKILL.md: ", readErr.message)
+    }
+    writeErr := fs.WriteAll(destination, contents)
+    if writeErr.message != "" {
+        return str.Concat("failed to write SKILL.md: ", writeErr.message)
+    }
+    return ""
+}
+
 // cmdInit handles `scales init [name] [--no-std | --bare-metal]`.
 fn cmdInit(args: []string) -> int {
     cwd := os.Getwd()
@@ -111,6 +152,12 @@ fn cmdInit(args: []string) -> int {
     if !fs.Exists(mainPath) {
         starter := str.Concat("module main\n\nfn main() -> int {\n    println(\"Hello from ", str.Concat(pkgName, "!\")\n    return 0\n}\n"))
         fs.WriteAll(mainPath, starter)
+    }
+
+    skillErr := copySkillFile(cwd, os.Getenv("SKINK_HOME"))
+    if str.Len(skillErr) != 0 {
+        println(str.Concat("error: ", skillErr))
+        return 1
     }
 
     targetLabel := "std"

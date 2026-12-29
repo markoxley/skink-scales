@@ -24,6 +24,16 @@ import "pkg/manifest"
 import "pkg/cache"
 import "pkg/superseded"
 
+// restoreEnv puts an environment variable back after a test mutation. Missing
+// variables must be unset rather than passed back to setenv as a null string.
+fn restoreEnv(name: string, value: string) {
+    if value == "" {
+        _ = os.Unsetenv(name)
+    } else {
+        _ = os.Setenv(name, value)
+    }
+}
+
 // TestSupersededTable verifies the "moved into std" mapping: archived
 // repositories resolve to their standard-library replacements while
 // ordinary package names return no replacement.
@@ -301,6 +311,75 @@ pub fn TestCommitPinEndToEnd() {
     testing.AssertEqualInt(0, rcInstall, "reinstall of a pin succeeds from cache alone")
 
     os.Chdir(origCwd)
+    cache.RemoveDirRecursive(testBase)
+}
+
+// TestInitIncludesSkillFile verifies that `scales init` seeds new projects
+// with the compiler-distributed agent skill in both supported SKINK_HOME
+// layouts, leaves an existing project SKILL.md untouched, and remains
+// compatible with pre-skill toolchains where no source file exists.
+pub fn TestInitIncludesSkillFile() {
+    testBase := "/tmp/scales_init_skill_test"
+    cache.RemoveDirRecursive(testBase)
+    cache.MkdirAll(testBase)
+
+    scalesBin := cache.JoinPath(os.Getwd(), "scales")
+    origCwd := os.Getwd()
+    oldSkinkHome := os.Getenv("SKINK_HOME")
+
+    directHome := cache.JoinPath(testBase, "home-direct")
+    directProject := cache.JoinPath(testBase, "direct-project")
+    directContents := "# direct test skill\ncopy exactly\n"
+    cache.MkdirAll(directHome)
+    cache.MkdirAll(directProject)
+    fs.WriteAll(cache.JoinPath(directHome, "SKILL.md"), directContents)
+    testing.AssertTrue(os.Setenv("SKINK_HOME", directHome), "set direct skill home")
+    os.Chdir(directProject)
+    _, rcDirect := os.ExecWithOutput([]string{scalesBin, "init", "direct-app"})
+    testing.AssertEqualInt(0, rcDirect, "direct-layout init exits zero")
+    copiedDirect, errDirect := fs.ReadAll(cache.JoinPath(directProject, "SKILL.md"))
+    testing.AssertEqualString("", errDirect.message, "direct-layout skill read")
+    testing.AssertEqualString(directContents, copiedDirect, "direct-layout skill exact")
+    os.Chdir(origCwd)
+
+    parentHome := cache.JoinPath(testBase, "home-parent")
+    parentProject := cache.JoinPath(testBase, "parent-project")
+    parentContents := "# parent test skill\ncopy exactly\n"
+    cache.MkdirAll(cache.JoinPath(parentHome, "std"))
+    cache.MkdirAll(parentProject)
+    fs.WriteAll(cache.JoinPath(parentHome, "std/SKILL.md"), parentContents)
+    testing.AssertTrue(os.Setenv("SKINK_HOME", parentHome), "set parent skill home")
+    os.Chdir(parentProject)
+    _, rcParent := os.ExecWithOutput([]string{scalesBin, "init", "parent-app"})
+    testing.AssertEqualInt(0, rcParent, "parent-layout init exits zero")
+    copiedParent, errParent := fs.ReadAll(cache.JoinPath(parentProject, "SKILL.md"))
+    testing.AssertEqualString("", errParent.message, "parent-layout skill read")
+    testing.AssertEqualString(parentContents, copiedParent, "parent-layout skill exact")
+    os.Chdir(origCwd)
+
+    existingProject := cache.JoinPath(testBase, "existing-project")
+    cache.MkdirAll(existingProject)
+    fs.WriteAll(cache.JoinPath(existingProject, "SKILL.md"), "user edited\n")
+    os.Chdir(existingProject)
+    _, rcExisting := os.ExecWithOutput([]string{scalesBin, "init", "existing-app"})
+    testing.AssertEqualInt(0, rcExisting, "existing-skill init exits zero")
+    existingText, errExisting := fs.ReadAll(cache.JoinPath(existingProject, "SKILL.md"))
+    testing.AssertEqualString("", errExisting.message, "existing skill read")
+    testing.AssertEqualString("user edited\n", existingText, "existing skill preserved")
+    os.Chdir(origCwd)
+
+    missingHome := cache.JoinPath(testBase, "home-missing")
+    missingProject := cache.JoinPath(testBase, "missing-project")
+    cache.MkdirAll(missingHome)
+    cache.MkdirAll(missingProject)
+    testing.AssertTrue(os.Setenv("SKINK_HOME", missingHome), "set missing skill home")
+    os.Chdir(missingProject)
+    _, rcMissing := os.ExecWithOutput([]string{scalesBin, "init", "missing-app"})
+    testing.AssertEqualInt(0, rcMissing, "missing-skill init remains compatible")
+    testing.AssertFalse(fs.IsFile(cache.JoinPath(missingProject, "SKILL.md")), "missing source does not create empty skill")
+    os.Chdir(origCwd)
+
+    restoreEnv("SKINK_HOME", oldSkinkHome)
     cache.RemoveDirRecursive(testBase)
 }
 
